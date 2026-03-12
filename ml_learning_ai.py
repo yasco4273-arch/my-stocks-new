@@ -270,7 +270,7 @@ def render_machine_learning(df_all=None):
     # ── אתחול session state ──────────────────────────────────────────────
     defs = {
         "ml_trained": False, "ml_accuracy": 0.0, "ml_runs": 0,
-        "ml_model_type": "XGBoost ⚡",
+        "ml_model_type": "XGBoost ⚡" if XGB_OK else "Random Forest 🌲",
         "ml_cv_scores": [], "ml_feat_imp": {},
         "ml_train_n": 0, "ml_insights": [],
         "ml_model_b64": None, "ml_scaler_b64": None,
@@ -280,6 +280,16 @@ def render_machine_learning(df_all=None):
     for k, v in defs.items():
         if k not in st.session_state:
             st.session_state[k] = v
+
+    # נרמול ml_params — תיקון פורמט ישן
+    p = st.session_state.ml_params
+    if "target_days" not in p:
+        p["target_days"] = 15
+    if "target_pct" not in p:
+        p["target_pct"] = 7
+    if "conf_threshold" not in p:
+        p["conf_threshold"] = 60
+    st.session_state.ml_params = p
 
     # ── לוח ראשי ────────────────────────────────────────────────────────
     if st.session_state.ml_trained:
@@ -317,6 +327,118 @@ def render_machine_learning(df_all=None):
     # ════════════════════════════════════════════════════════════════
     with tab_train:
         col1, col2 = st.columns(2)
+        # ── מצב אוטומטי ──────────────────────────────────────────────────
+        st.markdown("#### 🤖 מצב אוטומטי — המכונה בוחרת הכל")
+        st.info(
+            "**אימון אוטומטי** — המכונה בוחרת את האלגוריתם הטוב ביותר, "
+            "מגוון מניות אופטימלי ופרמטרים חכמים. אין צורך בשום הגדרה!"
+        )
+
+        if st.button("✨ אמן אוטומטית", type="primary", key="ml_auto_btn"):
+            # בחירה אוטומטית של אלגוריתם
+            if XGB_OK:
+                auto_algo = "XGBoost ⚡"
+            elif LGB_OK:
+                auto_algo = "LightGBM 🚀"
+            else:
+                auto_algo = "Random Forest 🌲"
+
+            # בחירה אוטומטית של מניות — מגוון סקטורים
+            auto_base = ["AAPL", "NVDA", "MSFT", "AMZN", "META",
+                         "GOOGL", "TSLA", "JPM", "V", "COST",
+                         "AVGO", "AMD", "NFLX", "PLTR", "BRK-B"]
+            if df_all is not None and not df_all.empty and "Symbol" in df_all.columns:
+                scored = df_all[df_all["Symbol"].isin(auto_base)]
+                if "Score" in scored.columns and len(scored) >= 5:
+                    auto_syms = scored.nlargest(8, "Score")["Symbol"].tolist()
+                else:
+                    auto_syms = df_all["Symbol"].head(8).tolist()
+            else:
+                auto_syms = auto_base[:10]
+
+            # פרמטרים אוטומטיים — בדיקת שני יעדים ובחירת הטוב
+            best_auto = {"acc": 0, "days": 15, "pct": 7}
+            for t_d, t_p in [(10, 5), (15, 7), (20, 10)]:
+                try:
+                    pb_auto = st.progress(0, f"בדיקה: {t_p}% ב-{t_d} ימים...")
+                    X_a, y_a, _, _ = _gather_data(auto_syms[:5], t_d, t_p / 100, pb_auto)
+                    if X_a is not None and len(X_a) > 100:
+                        sc_a = StandardScaler()
+                        Xs_a = sc_a.fit_transform(X_a)
+                        m_a  = _build_model(auto_algo)
+                        cv_a = cross_val_score(m_a, Xs_a, y_a,
+                                               cv=TimeSeriesSplit(3), scoring="accuracy")
+                        if cv_a.mean() > best_auto["acc"]:
+                            best_auto = {"acc": cv_a.mean(), "days": t_d, "pct": t_p}
+                except Exception:
+                    pass
+
+            auto_days = best_auto["days"]
+            auto_pct  = best_auto["pct"]
+            algo      = auto_algo
+            train_syms = auto_syms
+            t_days    = auto_days
+            t_pct     = auto_pct
+
+            st.success(
+                f"🤖 נבחר אוטומטית: **{auto_algo}** | "
+                f"מניות: {', '.join(auto_syms[:5])}... | "
+                f"יעד: >{auto_pct}% ב-{auto_days} ימים"
+            )
+
+            pb = st.progress(0, "מוריד נתונים מלאים...")
+            X, y, _, _ = _gather_data(train_syms, t_days, t_pct / 100, pb)
+            if X is None:
+                st.error("לא ניתן להוריד נתונים.")
+            else:
+                with st.spinner(f"מאמן {algo} על {len(X):,} דגימות..."):
+                    scaler   = StandardScaler()
+                    X_scaled = scaler.fit_transform(X)
+                    model    = _build_model(algo)
+                    tscv     = TimeSeriesSplit(n_splits=5)
+                    cv       = cross_val_score(model, X_scaled, y, cv=tscv, scoring="accuracy")
+                    model.fit(X_scaled, y)
+
+                    fi   = _get_feat_importance(model, algo)
+                    acc  = round(cv.mean() * 100, 1)
+                    top3 = sorted(fi.items(), key=lambda x: x[1], reverse=True)[:3]
+                    mb   = io.BytesIO(); pickle.dump(model, mb)
+                    sb   = io.BytesIO(); pickle.dump(scaler, sb)
+
+                    st.session_state.ml_trained    = True
+                    st.session_state.ml_accuracy   = acc
+                    st.session_state.ml_runs      += 1
+                    st.session_state.ml_model_type = algo
+                    st.session_state.ml_cv_scores  = cv.tolist()
+                    st.session_state.ml_model_b64  = base64.b64encode(mb.getvalue()).decode()
+                    st.session_state.ml_scaler_b64 = base64.b64encode(sb.getvalue()).decode()
+                    st.session_state.ml_feat_imp   = fi
+                    st.session_state.ml_train_n    = len(X)
+                    st.session_state.ml_params     = {
+                        "target_days": t_days, "target_pct": t_pct, "conf_threshold": 60
+                    }
+                    pos_rate = round(y.mean() * 100, 1)
+                    st.session_state.ml_insights   = [
+                        f"🤖 **אוטומטי** — אלגוריתם: {algo} | מניות: {len(train_syms)}",
+                        f"🏆 פיצ'ר #1: **{FEAT_HE.get(top3[0][0], top3[0][0])}** ({top3[0][1]*100:.1f}%)" if top3 else "",
+                        f"🥈 פיצ'ר #2: **{FEAT_HE.get(top3[1][0], top3[1][0])}** ({top3[1][1]*100:.1f}%)" if len(top3) > 1 else "",
+                        f"📊 {pos_rate}% מהמקרים היסטורית עלו >{t_pct}% ב-{t_days} ימים",
+                        f"📈 דיוק CV: {acc:.1f}% ± {cv.std()*100:.1f}%",
+                        f"✅ {len(X):,} דגימות מ-{len(train_syms)} מניות (3 שנים)",
+                    ]
+                    save("ml_session", {
+                        "accuracy": acc, "model_type": algo,
+                        "train_n": len(X), "runs": st.session_state.ml_runs,
+                        "feat_imp": fi, "trained_at": datetime.now().isoformat(),
+                        "auto_mode": True,
+                    })
+                st.success(f"✅ אימון אוטומטי הסתיים! דיוק: **{acc:.1f}%**")
+                st.balloons()
+                st.rerun()
+
+        st.divider()
+        st.markdown("#### ⚙️ מצב ידני — הגדר בעצמך")
+
         with col1:
             algo = st.selectbox("🤖 אלגוריתם", ALGOS, key="ml_algo",
                                 help="XGBoost ו-LightGBM בד\"כ מדויקים יותר")
@@ -337,7 +459,7 @@ def render_machine_learning(df_all=None):
                         "V", "JPM", "COST", "AVGO", "BRK-B"]
 
         train_syms = st.multiselect(
-            f"📌 מניות לאימון (מומלץ 5+)",
+            "📌 מניות לאימון (מומלץ 5+)",
             sym_opts + ["V", "JPM", "COST", "AVGO", "BRK-B", "NFLX", "AMD"],
             default=sym_opts[:6], key="ml_syms",
             help="יותר מניות = מודל חזק יותר, אבל אימון ארוך יותר"
@@ -349,7 +471,7 @@ def render_machine_learning(df_all=None):
             f"Cross-Validation עם TimeSeriesSplit"
         )
 
-        if st.button("🚀 אמן מודל", type="primary", key="ml_train_btn"):
+        if st.button("🚀 אמן מודל ידנית", type="secondary", key="ml_train_btn"):
             if len(train_syms) < 2:
                 st.warning("בחר לפחות 2 מניות.")
             elif (algo == "XGBoost ⚡" and not XGB_OK) or (algo == "LightGBM 🚀" and not LGB_OK):
