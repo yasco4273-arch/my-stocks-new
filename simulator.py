@@ -1,9 +1,10 @@
-# simulator.py — Value Agent + Day Trade Agent with real storage & live prices
+# simulator.py — Value Agent + Day Trade Agent with real storage, live prices & ML signals
 import streamlit as st
 import pandas as pd
 import yfinance as yf
 from datetime import datetime
 from storage import load, save
+from shared_signals import get_consensus, get_top_buys, write_signal, render_shared_signals
 
 
 # ─── Portfolio key normalizer (handles legacy keys from old scheduler) ─────────
@@ -94,6 +95,18 @@ def render_value_agent(df_all: pd.DataFrame):
     c4.metric("📊 רווח/הפסד", f"{'🟢+' if pnl>=0 else '🔴'}₪{abs(pnl):,.0f}",
               delta=f"{(pnl/initial*100):+.1f}%" if initial else "")
 
+    # ── ML Signal Panel ───────────────────────────────────────────────────
+    try:
+        ml_buys = get_top_buys(timeframe="long", min_confidence=60, hours_back=48, limit=5)
+        if ml_buys:
+            ml_syms = [x["symbol"] for x in ml_buys]
+            st.info(
+                f"🧠 **ML ממליץ (ערך, 48ש):** {', '.join(ml_syms)} "
+                f"| ביטחון ממוצע: {ml_buys[0]['avg_conf']:.0f}%"
+            )
+    except Exception:
+        ml_buys = []
+
     # ── Candidates ────────────────────────────────────────────────────────
     needed = [c for c in ["Score","RSI","CashVsDebt","DivYield","Margin"] if c in df_all.columns]
     cands = df_all.copy()
@@ -103,11 +116,21 @@ def render_value_agent(df_all: pd.DataFrame):
         cands = cands[(cands["RSI"] > 25) & (cands["RSI"] < 70)]
     if "CashVsDebt" in cands.columns:
         cands = cands[cands["CashVsDebt"] == "✅"]
+
+    # בונוס ציון למניות שה-ML ממליץ עליהן
+    try:
+        if ml_buys and "Symbol" in cands.columns and "Score" in cands.columns:
+            ml_sym_set = {x["symbol"] for x in ml_buys}
+            cands = cands.copy()
+            cands.loc[cands["Symbol"].isin(ml_sym_set), "Score"] += 1
+    except Exception:
+        pass
+
     cands = cands.nlargest(10, "Score") if "Score" in cands.columns else cands.head(10)
 
     show_cols = [c for c in ["Symbol","Price","Score","RSI","DivYield","Margin","CashVsDebt","Action"] if c in cands.columns]
     if not cands.empty:
-        st.markdown("#### 🔍 מניות מומלצות לרכישה (ציון ≥4, מאזן חזק)")
+        st.markdown("#### 🔍 מניות מומלצות לרכישה (ציון ≥4, מאזן חזק + ML)")
         st.dataframe(cands[show_cols].reset_index(drop=True), hide_index=True)
     else:
         st.info("אין מניות עם ציון ≥4 ומאזן חזק כרגע.")
@@ -243,17 +266,41 @@ def render_day_trade_agent(df_all: pd.DataFrame):
     c4.metric("📊 רווח/הפסד", f"{'🟢+' if pnl>=0 else '🔴'}₪{abs(pnl):,.0f}",
               delta=f"{(pnl/initial*100):+.1f}%" if initial else "")
 
+    # ── ML Signal Panel (יומי) ─────────────────────────────────────────────
+    try:
+        ml_day_buys = get_top_buys(timeframe="short", min_confidence=55, hours_back=24, limit=5)
+        if ml_day_buys:
+            ml_d_syms = [x["symbol"] for x in ml_day_buys]
+            st.success(
+                f"🧠 **ML יומי ממליץ (24ש):** {', '.join(ml_d_syms)} "
+                f"| ביטחון: {ml_day_buys[0]['avg_conf']:.0f}%"
+            )
+        else:
+            ml_day_buys = []
+    except Exception:
+        ml_day_buys = []
+
     # ── Signals ───────────────────────────────────────────────────────────
     day_cands = df_all.copy()
     if "RSI" in day_cands.columns:
         day_cands = day_cands[day_cands["RSI"] < 42]
     if "Score" in day_cands.columns:
         day_cands = day_cands[day_cands["Score"] >= 2]
-    day_cands = day_cands.nlargest(10, "RSI") if "RSI" in day_cands.columns else day_cands.head(10)
+
+    # בונוס ציון למניות שה-ML יומי ממליץ עליהן
+    try:
+        if ml_day_buys and "Symbol" in day_cands.columns and "Score" in day_cands.columns:
+            ml_d_set = {x["symbol"] for x in ml_day_buys}
+            day_cands = day_cands.copy()
+            day_cands.loc[day_cands["Symbol"].isin(ml_d_set), "Score"] += 2
+    except Exception:
+        pass
+
+    day_cands = day_cands.nlargest(10, "Score") if "Score" in day_cands.columns else day_cands.head(10)
 
     show_cols = [c for c in ["Symbol","Price","RSI","Score","ret_5d","Change","Action"] if c in day_cands.columns]
     if not day_cands.empty:
-        st.markdown("#### 📡 סיגנלים יומיים (RSI<42, ציון≥2)")
+        st.markdown("#### 📡 סיגנלים יומיים (RSI<42, ציון≥2, ML יומי)")
         st.dataframe(day_cands[show_cols].reset_index(drop=True), hide_index=True)
     else:
         st.info("אין סיגנלי קנייה יומיים כרגע — RSI גבוה מדי.")

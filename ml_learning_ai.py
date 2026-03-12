@@ -1,9 +1,11 @@
 # ml_learning_ai.py — ML מתקדם: XGBoost, LightGBM, Backtest, הסבר חיזויים
+# מכסה: מניות ארה"ב, תא"ב, קריפטו, אנרגיה + מודל יומי + שיתוף עם כל הסוכנים
 import streamlit as st
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
 from storage import save, load
+from shared_signals import write_signal, get_top_buys, read_signals
 
 try:
     from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier, IsolationForest
@@ -317,9 +319,9 @@ def render_machine_learning(df_all=None):
 
     st.divider()
 
-    tab_train, tab_pred, tab_bt, tab_opt, tab_anom, tab_hist = st.tabs([
-        "🚀 אימון", "🔮 חיזוי", "📊 Backtest",
-        "📐 תיק Markowitz", "🔍 חריגות", "📋 היסטוריה"
+    tab_train, tab_pred, tab_day, tab_bt, tab_opt, tab_anom, tab_hist = st.tabs([
+        "🚀 אימון", "🔮 חיזוי (ערך)", "⚡ מסחר יומי ML",
+        "📊 Backtest", "📐 תיק Markowitz", "🔍 חריגות", "📋 היסטוריה"
     ])
 
     # ════════════════════════════════════════════════════════════════
@@ -343,18 +345,20 @@ def render_machine_learning(df_all=None):
             else:
                 auto_algo = "Random Forest 🌲"
 
-            # בחירה אוטומטית של מניות — מגוון סקטורים
-            auto_base = ["AAPL", "NVDA", "MSFT", "AMZN", "META",
-                         "GOOGL", "TSLA", "JPM", "V", "COST",
-                         "AVGO", "AMD", "NFLX", "PLTR", "BRK-B"]
+            # בחירה אוטומטית — כל סוגי הנכסים
+            auto_base = {
+                "ארה\"ב 🇺🇸":   ["AAPL","NVDA","MSFT","AMZN","META","GOOGL","TSLA","JPM","V","AVGO","AMD"],
+                "תא\"ב 📈":     ["TEVA.TA","ICL.TA","NICE.TA","ENLT.TA","POLI.TA","LUMI.TA"],
+                "קריפטו ₿":    ["BTC-USD","ETH-USD","SOL-USD","BNB-USD"],
+                "אנרגיה ⛽":   ["XLE","USO","GLD","SLV","UNG"],
+            }
+            auto_syms = []
+            for cat, syms in auto_base.items():
+                auto_syms += syms[:3]   # 3 מכל קטגוריה
             if df_all is not None and not df_all.empty and "Symbol" in df_all.columns:
-                scored = df_all[df_all["Symbol"].isin(auto_base)]
-                if "Score" in scored.columns and len(scored) >= 5:
-                    auto_syms = scored.nlargest(8, "Score")["Symbol"].tolist()
-                else:
-                    auto_syms = df_all["Symbol"].head(8).tolist()
-            else:
-                auto_syms = auto_base[:10]
+                from_scan = df_all["Symbol"].tolist()
+                extra = [s for s in from_scan if s not in auto_syms][:4]
+                auto_syms = auto_syms + extra
 
             # פרמטרים אוטומטיים — בדיקת שני יעדים ובחירת הטוב
             best_auto = {"acc": 0, "days": 15, "pct": 7}
@@ -657,6 +661,19 @@ def render_machine_learning(df_all=None):
                                     "🤖 המלצה": rec,
                                     "📝 הסבר": explain,
                                 })
+
+                                # ✅ כתוב לאוטובוס המשותף — מזין את כל הסוכנים
+                                direction = "BUY" if pred == 1 else "HOLD"
+                                write_signal(
+                                    source="ml_value",
+                                    symbol=sym,
+                                    direction=direction,
+                                    confidence=conf,
+                                    reason=f"{st.session_state.ml_model_type} | {explain}",
+                                    timeframe="long",
+                                    price=feat_vals.get("close_position", 0),
+                                    model_type=st.session_state.ml_model_type,
+                                )
                             except Exception:
                                 pass
 
@@ -669,6 +686,7 @@ def render_machine_learning(df_all=None):
                         buys = [r["📌 מניה"] for r in rows if r["🤖 המלצה"] == "🟢 קנה"]
                         if buys:
                             st.success(f"🟢 ממליץ לקנות (ביטחון ≥{conf_thresh}%): **{', '.join(buys)}**")
+                            st.info(f"🔗 הסיגנלים נשלחו לסוכן הערך ולסוכן היומי אוטומטית!")
                         else:
                             st.warning("⚠️ אין המלצת קנייה חזקה כרגע")
 
@@ -677,7 +695,189 @@ def render_machine_learning(df_all=None):
                         save("ml_pred_history", st.session_state.ml_pred_history)
 
     # ════════════════════════════════════════════════════════════════
-    # TAB 3 — Backtest
+    # TAB 3 — מסחר יומי ML (מודל קצר-טווח)
+    # ════════════════════════════════════════════════════════════════
+    with tab_day:
+        st.markdown(
+            '<div class="ai-card" style="border-right-color:#e65100;">'
+            '<b>⚡ מודל ML ליומי</b> — לומד תבניות של עלייה ≥2% בתוך 3-5 ימים.<br>'
+            'מכסה: מניות ארה"ב, קריפטו, אנרגיה, תא"ב. מזין את הסוכן היומי.'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+
+        # state ייעודי למודל יומי
+        day_defs = {
+            "ml_day_trained": False, "ml_day_accuracy": 0.0,
+            "ml_day_model_b64": None, "ml_day_scaler_b64": None,
+            "ml_day_feat_imp": {}, "ml_day_train_n": 0,
+        }
+        for k, v in day_defs.items():
+            if k not in st.session_state:
+                st.session_state[k] = v
+
+        if st.session_state.ml_day_trained:
+            st.success(
+                f"✅ מודל יומי פעיל | "
+                f"דיוק: **{st.session_state.ml_day_accuracy:.1f}%** | "
+                f"דגימות: **{st.session_state.ml_day_train_n:,}**"
+            )
+        else:
+            st.info("🟡 מודל יומי לא אומן עדיין")
+
+        st.markdown("#### 🤖 אימון אוטומטי — יעד: עלייה ≥2% ב-3-5 ימים")
+
+        # כל סוגי הנכסים למסחר יומי
+        DAY_SYMBOLS = {
+            "ארה\"ב":  ["AAPL","NVDA","TSLA","AMD","PLTR","NFLX","META","AMZN"],
+            "קריפטו":  ["BTC-USD","ETH-USD","SOL-USD","BNB-USD"],
+            "אנרגיה":  ["XLE","USO","GLD","SLV"],
+            "תא\"ב":   ["TEVA.TA","ICL.TA","NICE.TA","ENLT.TA"],
+        }
+        day_all_syms = [s for syms in DAY_SYMBOLS.values() for s in syms]
+
+        d1, d2 = st.columns(2)
+        with d1:
+            day_target_days = st.slider("📅 ימי יעד", 2, 7, 3, key="ml_day_tdays")
+        with d2:
+            day_target_pct  = st.slider("🎯 % עלייה יעד", 1, 5, 2, key="ml_day_tpct")
+
+        if st.button("✨ אמן מודל יומי אוטומטית", type="primary", key="ml_day_train"):
+            # בחר אלגוריתם
+            day_algo = "XGBoost ⚡" if XGB_OK else ("LightGBM 🚀" if LGB_OK else "Random Forest 🌲")
+            pb_day   = st.progress(0, "מוריד נתונים לכל הנכסים...")
+            X_day, y_day, _, _ = _gather_data(day_all_syms, day_target_days,
+                                              day_target_pct / 100, pb_day)
+            if X_day is None or len(X_day) < 100:
+                st.error("לא ניתן להוריד מספיק נתונים.")
+            else:
+                with st.spinner(f"מאמן מודל יומי על {len(X_day):,} דגימות..."):
+                    sc_day  = StandardScaler()
+                    Xd_sc   = sc_day.fit_transform(X_day)
+                    m_day   = _build_model(day_algo)
+                    cv_day  = cross_val_score(m_day, Xd_sc, y_day,
+                                             cv=TimeSeriesSplit(5), scoring="accuracy")
+                    m_day.fit(Xd_sc, y_day)
+                    fi_day  = _get_feat_importance(m_day, day_algo)
+                    acc_day = round(cv_day.mean() * 100, 1)
+
+                    mb_d = io.BytesIO(); pickle.dump(m_day, mb_d)
+                    sb_d = io.BytesIO(); pickle.dump(sc_day, sb_d)
+
+                    st.session_state.ml_day_trained    = True
+                    st.session_state.ml_day_accuracy   = acc_day
+                    st.session_state.ml_day_model_b64  = base64.b64encode(mb_d.getvalue()).decode()
+                    st.session_state.ml_day_scaler_b64 = base64.b64encode(sb_d.getvalue()).decode()
+                    st.session_state.ml_day_feat_imp   = fi_day
+                    st.session_state.ml_day_train_n    = len(X_day)
+
+                    save("ml_day_session", {
+                        "accuracy": acc_day, "trained_at": datetime.now().isoformat(),
+                        "symbols": day_all_syms, "target_days": day_target_days,
+                        "target_pct": day_target_pct,
+                    })
+                st.success(f"✅ מודל יומי אומן! דיוק: **{acc_day:.1f}%** | {len(X_day):,} דגימות")
+                st.rerun()
+
+        st.divider()
+        st.markdown("#### ⚡ חיזוי יומי — סיגנלים לסוכן היומי")
+
+        if not st.session_state.ml_day_trained:
+            st.warning("⚠️ אמן את המודל היומי קודם")
+        else:
+            day_conf_thresh = st.slider("סף ביטחון", 50, 90, 55, key="ml_day_conf")
+
+            if st.button("⚡ חזה ושלח לסוכן היומי", type="primary", key="ml_day_pred"):
+                m_day  = pickle.loads(base64.b64decode(st.session_state.ml_day_model_b64))
+                sc_day = pickle.loads(base64.b64decode(st.session_state.ml_day_scaler_b64))
+                fi_day = st.session_state.ml_day_feat_imp
+                rows_day = []
+                signals_sent = 0
+
+                with st.spinner("מנתח כל הנכסים..."):
+                    for sym in day_all_syms:
+                        try:
+                            hist = yf.Ticker(sym).history(period="6mo")
+                            if len(hist) < 100:
+                                continue
+                            df_f  = _build_features(hist, day_target_days, day_target_pct / 100)
+                            if df_f.empty:
+                                continue
+                            last  = df_f[FEAT_COLS].iloc[[-1]]
+                            Xp    = np.nan_to_num(last.values)
+                            Xs    = sc_day.transform(Xp)
+                            pred  = m_day.predict(Xs)[0]
+                            prob  = m_day.predict_proba(Xs)[0]
+                            conf  = prob[int(pred)] * 100
+
+                            feat_vals = {k: float(last[k].iloc[0]) for k in FEAT_COLS if k in last.columns}
+                            top_feats = sorted(fi_day.items(), key=lambda x: x[1], reverse=True)[:3]
+                            explain   = " | ".join([
+                                f"{FEAT_HE.get(f,f)}={feat_vals.get(f,0):.2f}"
+                                for f, _ in top_feats
+                            ])
+
+                            asset_type = (
+                                "קריפטו ₿" if "-USD" in sym else
+                                "תא\"ב 📈" if sym.endswith(".TA") else
+                                "אנרגיה ⛽" if sym in ("XLE","USO","GLD","SLV","UNG") else
+                                "ארה\"ב 🇺🇸"
+                            )
+
+                            if pred == 1 and conf >= day_conf_thresh:
+                                rec = "🟢 קנה יומי"
+                                # כתוב לאוטובוס המשותף
+                                write_signal(
+                                    source="ml_day",
+                                    symbol=sym,
+                                    direction="BUY",
+                                    confidence=conf,
+                                    reason=f"ML יומי | {explain}",
+                                    timeframe="short",
+                                    model_type="Day ML",
+                                )
+                                signals_sent += 1
+                            else:
+                                rec = "⚪ לא"
+
+                            if pred == 1:
+                                rows_day.append({
+                                    "📌 נכס":    sym,
+                                    "🏷️ סוג":   asset_type,
+                                    "🔮 חיזוי":  "✅ עלייה" if pred == 1 else "❌",
+                                    "🎯 ביטחון": f"{conf:.1f}%",
+                                    "📊 RSI":    f"{feat_vals.get('rsi',0):.1f}",
+                                    "📈 נפח":    "⚡" if feat_vals.get("vol_ratio",1)>1.5 else "רגיל",
+                                    "🤖 המלצה":  rec,
+                                })
+                        except Exception:
+                            pass
+
+                if rows_day:
+                    st.dataframe(pd.DataFrame(rows_day), hide_index=True)
+                    if signals_sent > 0:
+                        st.success(
+                            f"✅ {signals_sent} סיגנלי קנייה נשלחו לסוכן היומי! "
+                            f"(ביטחון ≥{day_conf_thresh}%)"
+                        )
+                        st.info("💡 עבור לסוכן היומי ולחץ 'קנה יומי' — הוא יראה את ההמלצות")
+                else:
+                    st.info("אין סיגנלים יומיים חזקים כרגע")
+
+        # פיצ'ר אימפורטנס של מודל יומי
+        if st.session_state.get("ml_day_feat_imp"):
+            st.divider()
+            st.subheader("📊 מה המודל היומי מסתכל עליו?")
+            fi_sorted = sorted(st.session_state.ml_day_feat_imp.items(),
+                               key=lambda x: x[1], reverse=True)[:10]
+            fi_df = pd.DataFrame([
+                {"פיצ'ר": FEAT_HE.get(k, k), "חשיבות %": round(v * 100, 2)}
+                for k, v in fi_sorted
+            ])
+            st.dataframe(fi_df, hide_index=True)
+
+    # ════════════════════════════════════════════════════════════════
+    # TAB 4 — Backtest
     # ════════════════════════════════════════════════════════════════
     with tab_bt:
         st.markdown("### 📊 Backtest — בדיקת המודל על נתוני עבר")
