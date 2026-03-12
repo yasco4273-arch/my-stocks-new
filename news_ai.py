@@ -18,6 +18,14 @@ def _analyze(title: str) -> str:
     return "**📝 עדכון שוטף.**\n\n**🔍 AI:** רעשי רקע. דבוק באסטרטגיית ה-PDF."
 
 
+@st.cache_data(ttl=3600)  # חדשות כל שעה — לא יותר
+def _fetch_news_cached(sym: str) -> list:
+    try:
+        return yf.Ticker(sym).news or []
+    except Exception:
+        return []
+
+
 def render_live_news(symbols_list: list):
     st.markdown(
         '<div class="ai-card" style="border-right-color: #f50057;">'
@@ -32,7 +40,7 @@ def render_live_news(symbols_list: list):
         with cols[i % 2]:
             st.markdown(f"### 🏢 {sym}")
             try:
-                news = yf.Ticker(sym).news or []
+                news = _fetch_news_cached(sym)
                 if news:
                     for article in news[:2]:
                         title = article.get("title", "")

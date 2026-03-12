@@ -17,8 +17,8 @@ except:
     HAS_REALTIME = False
     get_time_series_twelve_data = None
 
-# Performance optimization: cache single symbol data for 60 seconds
-@st.cache_data(ttl=60)
+# Cache for 1 hour — reduces API calls dramatically on Streamlit Cloud
+@st.cache_data(ttl=3600)
 def _fetch_single_symbol_cached(ticker: str) -> dict | None:
     """Fetch ALL 28 columns that traders need"""
     try:

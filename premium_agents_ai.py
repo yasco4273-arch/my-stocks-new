@@ -37,7 +37,7 @@ def _usd_rate() -> float:
     return USD_DEFAULT
 
 
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=300)  # 5 דקות
 def _live(symbol: str, fallback: float = 0.0) -> float:
     try:
         h = yf.Ticker(symbol).history(period="1d", interval="1m")

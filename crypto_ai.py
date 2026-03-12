@@ -4,7 +4,7 @@ import yfinance as yf
 import pandas as pd
 
 
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=300)  # 5 דקות במקום 60 שניות
 def _fetch_crypto(sym):
     try:
         hist = yf.Ticker(sym).history(period="7d")

@@ -63,6 +63,7 @@ AUTO_INTERVALS = {
 
 
 # ─── סריקת מניה בודדת ────────────────────────────────────────────────────────
+@st.cache_data(ttl=3600)  # שעה אחת — הנתונים הפונדמנטליים לא משתנים לעתים קרובות
 def _scan_single(ticker: str) -> dict | None:
     try:
         s   = yf.Ticker(ticker)
@@ -195,7 +196,7 @@ def _push_to_agents(df: pd.DataFrame, mode: str):
 def _should_auto_scan() -> bool:
     """בודק אם הגיע הזמן לסריקה אוטומטית חדשה."""
     # 🔴 FIX: Change default from 0 to 30 - This is the ROOT CAUSE!
-    interval_min = st.session_state.get("auto_scan_interval", 30)  # ✅ DEFAULT = 30!
+    interval_min = st.session_state.get("auto_scan_interval", 120)  # ברירת מחדל: 2 שעות
     if interval_min == 0:
         return False
     last = st.session_state.get("last_scan_dt")

@@ -70,7 +70,7 @@ def _usd_rate():
         return USD_RATE_DEFAULT
 
 
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=300)
 def _live_price(symbol: str) -> float | None:
     try:
         h = yf.Ticker(symbol).history(period="1d", interval="5m")

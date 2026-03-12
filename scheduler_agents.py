@@ -291,11 +291,11 @@ class UltraAdvancedScheduler:
         while self.running:
             try:
                 now = time.time()
-                if now - last_val > 6 * 3600:
+                if now - last_val > 6 * 3600:     # ערך: כל 6 שעות
                     self.run_val_agent(); last_val = now
-                if now - last_day > 3600:
+                if now - last_day > 4 * 3600:     # יומי: כל 4 שעות (במקום שעה)
                     self.run_day_agent(); last_day = now
-                if now - last_ml > 12 * 3600:
+                if now - last_ml > 24 * 3600:     # ML: פעם ביום
                     self.run_ml_agent(); last_ml = now
                 time.sleep(60)
             except Exception as e:

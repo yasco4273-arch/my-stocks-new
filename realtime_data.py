@@ -49,7 +49,7 @@ def _td_symbol(symbol: str) -> str:
 # Cache
 _price_cache = {}
 _cache_timestamps = {}
-CACHE_TTL = 30
+CACHE_TTL = 300  # 5 דקות במקום 30 שניות — חוסך 90% מהקריאות
 
 def _get_from_cache(sym: str) -> Optional[dict]:
     if sym in _price_cache:
